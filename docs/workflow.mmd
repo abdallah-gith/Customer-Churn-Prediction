@@ -1,0 +1,17 @@
+flowchart TB
+    A[(Telco CSV<br/>7,043 customers)] --> B[Data quality check<br/>TotalCharges fix]
+    B --> C[EDA + chi-square<br/>+ correlation]
+    C --> D[Cleaning<br/>merge No-service labels]
+    D --> E[Feature engineering<br/>10 new features]
+    E --> F[Stratified split<br/>80 / 20]
+    F --> G[Encoding + scaling<br/>fit on train only]
+    G --> H[Class imbalance<br/>class_weight]
+    H --> I[5-model comparison<br/>5-fold CV]
+    I --> J[Feature selection<br/>+ PCA experiments]
+    J --> K[Tuning<br/>GridSearchCV on C]
+    K --> L[Test evaluation<br/>+ learning curve]
+    L --> M[Interpretation<br/>coefficients]
+    I -.-> N[(MLflow<br/>runs)]
+    K -.-> N
+    L -.-> N
+    L --> O[[churn_pipeline.pkl<br/>raw data in, prediction out]]

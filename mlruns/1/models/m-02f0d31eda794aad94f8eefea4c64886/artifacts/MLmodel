@@ -1,0 +1,23 @@
+artifact_path: file:d:/DEPI (ML)/churn_project/churn_project/mlruns/1/models/m-02f0d31eda794aad94f8eefea4c64886/artifacts
+flavors:
+  python_function:
+    env:
+      conda: conda.yaml
+      virtualenv: python_env.yaml
+    loader_module: mlflow.sklearn
+    model_path: model.pkl
+    predict_fn: predict
+    python_version: 3.14.3
+  sklearn:
+    code: null
+    pickled_model: model.pkl
+    serialization_format: cloudpickle
+    sklearn_version: 1.8.0
+    skops_trusted_types: null
+mlflow_version: 3.18.0
+model_id: m-02f0d31eda794aad94f8eefea4c64886
+model_size_bytes: 869568
+model_uuid: m-02f0d31eda794aad94f8eefea4c64886
+prompts: null
+run_id: d35273dd56e24b07b08a72a5c2f5ad81
+utc_time_created: '2026-12-02 23:04:09.034309'
