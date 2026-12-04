@@ -1,6 +1,8 @@
 # Customer Churn Prediction & Retention Intelligence
 
 End-to-end binary classification on the Telco Customer Churn dataset (7,043 customers, 20 features). The model ranks customers by churn risk so the retention team can contact the riskiest ones first.
+## live Demo:
+🔗 **[Open the Streamlit App](https://customer-churn-prediction-app-ewsbmnjp64ihcztr45rpfh.streamlit.app/)**
 
 ![Workflow](docs/workflow.png)
 
