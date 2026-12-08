@@ -1,46 +1,18 @@
+import json
 from pathlib import Path
 import sys
+
 import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-from sklearn.base import BaseEstimator, TransformerMixin
 
-# Ensure local modules can be imported
+# Ensure local modules (especially churn_features for unpickling) can be imported
 BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
-    sys.path.append(str(BASE_DIR))
+    sys.path.insert(0, str(BASE_DIR))
 
-
-# =========================================================
-# 0. COMPATIBILITY CLASS FOR SAVED PIPELINE
-# =========================================================
-# Ensures joblib can load churn_pipeline.pkl even if FeatureEngineer
-# was defined in __main__ or churn_features during training.
-class FeatureEngineer(BaseEstimator, TransformerMixin):
-    def fit(self, X, y=None):
-        return self
-
-    def transform(self, X):
-        X = X.copy()
-        if "TotalCharges" in X.columns:
-            X["TotalCharges"] = pd.to_numeric(X["TotalCharges"], errors="coerce")
-        if "tenure" in X.columns and "MonthlyCharges" in X.columns:
-            X["AvgMonthlySpend"] = X["TotalCharges"] / (X["tenure"] + 1)
-            X["ChargeRatio"] = X["MonthlyCharges"] / (X["AvgMonthlySpend"] + 1e-5)
-        service_cols = [
-            "OnlineSecurity", "OnlineBackup", "DeviceProtection",
-            "TechSupport", "StreamingTV", "StreamingMovies"
-        ]
-        available_services = [c for c in service_cols if c in X.columns]
-        if available_services:
-            X["TotalServices"] = (X[available_services] == "Yes").sum(axis=1)
-        return X
-
-
-import churn_features
-if not hasattr(churn_features, "FeatureEngineer"):
-    churn_features.FeatureEngineer = FeatureEngineer
+import churn_features  # noqa: F401
 
 
 # =========================================================
@@ -50,32 +22,28 @@ if not hasattr(churn_features, "FeatureEngineer"):
 st.set_page_config(
     page_title="Customer Churn | Retention Intelligence",
     page_icon="📊",
-    layout="wide"
+    layout="wide",
 )
 
 DATA_PATH = BASE_DIR / "WA_Fn-UseC_-Telco-Customer-Churn.csv"
-
+METADATA_PATH = BASE_DIR / "model_metadata.json"
 MODEL_PATHS = [
     BASE_DIR / "churn_pipeline.pkl",
-    BASE_DIR / "churn_pipeline(1).pkl"
+    BASE_DIR / "churn_pipeline(1).pkl",
 ]
 
-# Core interactive features exposed in the Prediction UI (gender removed as per Chi-square test)
-INTERACTIVE_FEATURES = [
-    "tenure",
-    "MonthlyCharges",
-    "TotalCharges",
-    "Contract",
-    "PaymentMethod",
-    "InternetService",
+INTERNET_ADDON_COLS = [
     "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
     "TechSupport",
-    "PaperlessBilling"
+    "StreamingTV",
+    "StreamingMovies",
 ]
 
 
 # =========================================================
-# 2. LOAD MODEL AND DATA
+# 2. LOAD MODEL, METADATA AND DATA
 # =========================================================
 
 @st.cache_resource
@@ -84,25 +52,42 @@ def load_model():
         if path.exists():
             return joblib.load(path), path.name
     raise FileNotFoundError(
-        "Model file not found. Add churn_pipeline.pkl to the app folder."
+        "Model file not found. Add churn_pipeline.pkl to the application folder."
     )
+
+
+@st.cache_data
+def load_metadata():
+    if METADATA_PATH.exists():
+        return json.loads(METADATA_PATH.read_text(encoding="utf-8"))
+    return {
+        "model": "Logistic Regression",
+        "decision_threshold": 0.31,
+        "raw_features": list(churn_features.RAW_FEATURES),
+        "risk_bands": [
+            {"band": "Low", "min_prob": 0.0, "max_prob": 0.25},
+            {"band": "Medium", "min_prob": 0.25, "max_prob": 0.50},
+            {"band": "High", "min_prob": 0.50, "max_prob": 1.0},
+        ],
+    }
 
 
 @st.cache_data
 def load_data():
     if not DATA_PATH.exists():
         raise FileNotFoundError(
-            "Dataset file not found. Add WA_Fn-UseC_-Telco-Customer-Churn.csv to the app folder."
+            "Dataset file not found. Add WA_Fn-UseC_-Telco-Customer-Churn.csv to the application folder."
         )
 
     data = pd.read_csv(DATA_PATH)
     if "TotalCharges" in data.columns:
-        data["TotalCharges"] = pd.to_numeric(data["TotalCharges"], errors="coerce")
+        data["TotalCharges"] = pd.to_numeric(data["TotalCharges"], errors="coerce").fillna(0.0)
     return data
 
 
 try:
     model, loaded_model_name = load_model()
+    metadata = load_metadata()
     df = load_data()
 except Exception as error:
     st.error(f"Could not load the application files: {error}")
@@ -112,13 +97,23 @@ if "Churn" not in df.columns:
     st.error("The dataset must contain the Churn target column.")
     st.stop()
 
-# Dynamically detect expected raw columns from model or dataset (excluding ID, Target, gender)
-if hasattr(model, "feature_names_in_"):
-    MODEL_FEATURES = list(model.feature_names_in_)
-else:
-    MODEL_FEATURES = [
-        c for c in df.columns if c not in ["customerID", "Churn", "gender"]
-    ]
+THRESHOLD = float(metadata.get("decision_threshold", 0.31))
+MODEL_NAME = str(metadata.get("model", "Logistic Regression"))
+MODEL_FEATURES = list(
+    getattr(model, "feature_names_in_", metadata.get("raw_features", churn_features.RAW_FEATURES))
+)
+
+RISK_BANDS = sorted(
+    metadata.get(
+        "risk_bands",
+        [
+            {"band": "Low", "min_prob": 0.0, "max_prob": 0.25},
+            {"band": "Medium", "min_prob": 0.25, "max_prob": 0.50},
+            {"band": "High", "min_prob": 0.50, "max_prob": 1.0},
+        ],
+    ),
+    key=lambda b: float(b["min_prob"]),
+)
 
 
 # =========================================================
@@ -126,12 +121,9 @@ else:
 # =========================================================
 
 def prepare_model_input(data):
-    """
-    Align input DataFrame columns with the exact schema expected by churn_pipeline.pkl.
-    """
+    """Align input DataFrame columns with the schema expected by churn_pipeline.pkl."""
     result = data.copy()
 
-    # Fill any missing columns expected by the pipeline using dataset defaults/modes
     for column in MODEL_FEATURES:
         if column not in result.columns:
             if column in df.columns:
@@ -144,9 +136,9 @@ def prepare_model_input(data):
 
     result = result[MODEL_FEATURES].copy()
 
-    for column in ["tenure", "MonthlyCharges", "TotalCharges"]:
+    for column in ["tenure", "MonthlyCharges", "TotalCharges", "SeniorCitizen"]:
         if column in result.columns:
-            result[column] = pd.to_numeric(result[column], errors="coerce")
+            result[column] = pd.to_numeric(result[column], errors="coerce").fillna(0.0)
 
     return result
 
@@ -161,11 +153,13 @@ def positive_class_probability(data):
 
 
 def risk_label(probability):
-    if probability >= 0.70:
-        return "High Risk"
-    if probability >= 0.40:
-        return "Medium Risk"
-    return "Low Risk"
+    for band in RISK_BANDS:
+        lo = float(band["min_prob"])
+        hi = float(band["max_prob"])
+        is_last = band is RISK_BANDS[-1]
+        if (probability >= lo and probability < hi) or (is_last and probability >= lo):
+            return f"{band['band']} Risk"
+    return "High Risk" if probability >= 0.50 else "Low Risk"
 
 
 def make_histogram(series, bins, label):
@@ -183,7 +177,7 @@ def calculate_retention(
     monthly_charges,
     annual_gross_margin,
     intervention_success_rate,
-    intervention_cost
+    intervention_cost,
 ):
     revenue_at_risk = np.maximum(monthly_charges, 0) * 12
     expected_retained_value = (
@@ -196,7 +190,8 @@ def calculate_retention(
     return revenue_at_risk, expected_retained_value, net_benefit
 
 
-def get_shap_values(customer):
+@st.cache_resource
+def get_shap_explainer():
     import shap
 
     preprocessor = model[:-1]
@@ -205,24 +200,29 @@ def get_shap_values(customer):
     background_raw = prepare_model_input(
         df.sample(min(100, len(df)), random_state=42)
     )
-    customer_raw = prepare_model_input(customer)
-
     background = preprocessor.transform(background_raw)
-    transformed_customer = preprocessor.transform(customer_raw)
-
     if hasattr(background, "toarray"):
         background = background.toarray()
+
+    if hasattr(model.named_steps.get("preprocessor"), "get_feature_names_out"):
+        feature_names = list(model.named_steps["preprocessor"].get_feature_names_out())
+    else:
+        feature_names = [f"Feature {i}" for i in range(background.shape[1])]
+
+    explainer = shap.Explainer(classifier, background)
+    return explainer, feature_names
+
+
+def get_shap_values(customer):
+    preprocessor = model[:-1]
+    explainer, feature_names = get_shap_explainer()
+
+    customer_raw = prepare_model_input(customer)
+    transformed_customer = preprocessor.transform(customer_raw)
     if hasattr(transformed_customer, "toarray"):
         transformed_customer = transformed_customer.toarray()
 
-    if hasattr(model.named_steps.get("preprocessor"), "get_feature_names_out"):
-        feature_names = model.named_steps["preprocessor"].get_feature_names_out()
-    else:
-        feature_names = [f"Feature {i}" for i in range(transformed_customer.shape[1])]
-
-    explainer = shap.Explainer(classifier, background)
     shap_values = explainer(transformed_customer)
-
     values = shap_values.values
     if values.ndim == 3:
         values = values[:, :, -1]
@@ -244,14 +244,20 @@ page = st.sidebar.radio(
         "Churn Prediction",
         "SHAP Explainability",
         "Retention Intelligence",
-        "Customer Insights"
-    ]
+        "Customer Insights",
+    ],
 )
 
 st.sidebar.divider()
-st.sidebar.info(f"Machine Learning Model: Logistic Regression")
+st.sidebar.info(f"Model: {MODEL_NAME}")
 st.sidebar.caption(f"Loaded file: {loaded_model_name}")
 st.sidebar.caption(f"Pipeline raw features: {len(MODEL_FEATURES)}")
+st.sidebar.caption(f"Decision threshold: {THRESHOLD:.2f}")
+if "test_metrics" in metadata:
+    tm = metadata["test_metrics"]
+    st.sidebar.caption(
+        f"Test ROC-AUC: {tm.get('roc_auc', 0):.3f} | PR-AUC: {tm.get('pr_auc', 0):.3f}"
+    )
 
 
 # =========================================================
@@ -334,8 +340,8 @@ elif page == "Churn Prediction":
     st.write("Enter the customer's information to estimate the probability of churn.")
 
     st.info(
-        "Inputs are aligned directly with your trained pipeline schema "
-        "(excluding non-significant features like gender)."
+        f"All {len(MODEL_FEATURES)} raw features used by the calibrated pipeline can be configured below "
+        f"(decision threshold: {THRESHOLD:.2f}; risk bands: Low < 25%, Medium 25%–50%, High ≥ 50%)."
     )
 
     with st.form("prediction_form"):
@@ -347,55 +353,77 @@ elif page == "Churn Prediction":
             suggested_total = float(tenure * monthly_charges)
             total_charges = st.number_input("Total Charges ($)", min_value=0.0, max_value=100000.0, value=suggested_total, step=1.0)
             contract = st.selectbox("Contract", sorted(df["Contract"].dropna().unique()))
-            paperless_billing = st.selectbox("Paperless Billing", sorted(df["PaperlessBilling"].dropna().unique()))
+            paperless_billing = st.selectbox("Paperless Billing", ["Yes", "No"])
 
         with right:
             internet_service = st.selectbox("Internet Service", sorted(df["InternetService"].dropna().unique()))
             payment_method = st.selectbox("Payment Method", sorted(df["PaymentMethod"].dropna().unique()))
-            online_security = st.selectbox("Online Security", sorted(df["OnlineSecurity"].dropna().unique()))
-            tech_support = st.selectbox("Tech Support", sorted(df["TechSupport"].dropna().unique()))
+            online_security = st.selectbox("Online Security", ["No", "Yes"])
+            tech_support = st.selectbox("Tech Support", ["No", "Yes"])
+
+        with st.expander("Additional Services & Customer Profile", expanded=False):
+            p1, p2, p3 = st.columns(3)
+            with p1:
+                senior_citizen = st.selectbox("Senior Citizen", [0, 1], format_func=lambda v: "Yes" if v == 1 else "No")
+                partner = st.selectbox("Partner", ["No", "Yes"])
+                dependents = st.selectbox("Dependents", ["No", "Yes"])
+            with p2:
+                phone_service = st.selectbox("Phone Service", ["Yes", "No"])
+                multiple_lines = st.selectbox("Multiple Lines", ["No", "Yes"])
+                online_backup = st.selectbox("Online Backup", ["No", "Yes"])
+            with p3:
+                device_protection = st.selectbox("Device Protection", ["No", "Yes"])
+                streaming_tv = st.selectbox("Streaming TV", ["No", "Yes"])
+                streaming_movies = st.selectbox("Streaming Movies", ["No", "Yes"])
 
         submitted = st.form_submit_button("Predict Churn", use_container_width=True)
 
     if submitted:
-        # Start from a baseline row of dataset modes/medians so all pipeline columns exist
-        customer = df.iloc[[0]].copy()
-        for col in df.columns:
-            if pd.api.types.is_numeric_dtype(df[col]):
-                customer[col] = df[col].median()
-            else:
-                customer[col] = df[col].mode()[0]
-
-        customer["tenure"] = tenure
-        customer["MonthlyCharges"] = monthly_charges
-        customer["TotalCharges"] = total_charges
-        customer["Contract"] = contract
-        customer["PaymentMethod"] = payment_method
-        customer["InternetService"] = internet_service
-        customer["OnlineSecurity"] = online_security
-        customer["TechSupport"] = tech_support
-        customer["PaperlessBilling"] = paperless_billing
+        customer = pd.DataFrame([{
+            "tenure": tenure,
+            "MonthlyCharges": monthly_charges,
+            "TotalCharges": 0.0 if tenure == 0 else total_charges,
+            "SeniorCitizen": senior_citizen,
+            "Partner": partner,
+            "Dependents": dependents,
+            "PhoneService": phone_service,
+            "PaperlessBilling": paperless_billing,
+            "MultipleLines": "No" if phone_service == "No" else multiple_lines,
+            "OnlineSecurity": "No" if internet_service == "No" else online_security,
+            "OnlineBackup": "No" if internet_service == "No" else online_backup,
+            "DeviceProtection": "No" if internet_service == "No" else device_protection,
+            "TechSupport": "No" if internet_service == "No" else tech_support,
+            "StreamingTV": "No" if internet_service == "No" else streaming_tv,
+            "StreamingMovies": "No" if internet_service == "No" else streaming_movies,
+            "InternetService": internet_service,
+            "Contract": contract,
+            "PaymentMethod": payment_method,
+        }])
 
         try:
             probability = float(positive_class_probability(customer)[0])
-            THRESHOLD = 0.31
             prediction = "Yes" if probability >= THRESHOLD else "No"
+            band_label = risk_label(probability)
             st.session_state["last_customer"] = customer
 
             st.divider()
             st.subheader("Prediction Result")
 
-            result1, result2 = st.columns(2)
+            result1, result2, result3 = st.columns(3)
             result1.metric("Churn Probability", f"{probability * 100:.2f}%")
             result2.metric("Prediction", "Likely to Churn" if prediction == "Yes" else "Likely to Stay")
+            result3.metric("Risk Level", band_label)
 
             st.progress(float(np.clip(probability, 0, 1)))
-            st.write(f"**Risk Level:** {risk_label(probability)}")
 
-            if prediction == "Yes":
-                st.warning("High churn risk! Consider a retention action.")
+            if probability >= 0.50:
+                st.error("High churn risk! Prioritize a retention action.")
+            elif prediction == "Yes":
+                st.warning(
+                    f"Medium churn risk (above the {THRESHOLD:.2f} decision threshold). Consider a retention action."
+                )
             else:
-                st.success("The model estimates a lower churn risk.")
+                st.success("Low churn risk (below the decision threshold).")
 
         except Exception as error:
             st.error(f"Prediction failed: {error}")
@@ -428,7 +456,7 @@ elif page == "SHAP Explainability":
 
                 explanation = pd.DataFrame({
                     "Feature": feature_names,
-                    "SHAP Value": values
+                    "SHAP Value": values,
                 })
                 explanation["Absolute Impact"] = explanation["SHAP Value"].abs()
                 explanation = explanation.sort_values("Absolute Impact", ascending=False)
@@ -461,6 +489,35 @@ elif page == "Retention Intelligence":
         "The success rate, gross margin, and intervention cost are business assumptions."
     )
 
+    data_source = st.radio(
+        "Customer Data Source",
+        ["Built-in Historical Dataset (7,043 customers)", "Upload Customer CSV"],
+        horizontal=True,
+    )
+
+    target_df = df
+    if data_source == "Upload Customer CSV":
+        uploaded = st.file_uploader("Upload CSV with raw Telco customer columns", type=["csv"])
+        if uploaded is not None:
+            try:
+                target_df = pd.read_csv(uploaded)
+                missing_cols = [c for c in MODEL_FEATURES if c not in target_df.columns]
+                if missing_cols:
+                    st.error(f"Uploaded CSV is missing required columns: {missing_cols}")
+                    st.stop()
+                if "TotalCharges" in target_df.columns:
+                    target_df["TotalCharges"] = pd.to_numeric(
+                        target_df["TotalCharges"], errors="coerce"
+                    ).fillna(0.0)
+            except Exception as error:
+                st.error(f"Could not read uploaded CSV: {error}")
+                st.stop()
+        else:
+            st.info("Upload a CSV file or switch back to the built-in dataset to run the analysis.")
+            st.stop()
+    else:
+        st.caption("Note: Running on the built-in Telco dataset scores the full historical dataset for retention simulation.")
+
     assumption1, assumption2, assumption3 = st.columns(3)
     with assumption1:
         success_rate = st.slider("Intervention Success Rate (%)", 5, 100, 30, 5) / 100
@@ -471,8 +528,8 @@ elif page == "Retention Intelligence":
 
     if st.button("Calculate Retention Priorities", use_container_width=True):
         try:
-            with st.spinner("Analyzing all customers..."):
-                results = df.copy()
+            with st.spinner("Analyzing customers..."):
+                results = target_df.copy()
                 probabilities = positive_class_probability(results)
 
                 revenue_at_risk, expected_value, net_benefit = calculate_retention(
@@ -480,7 +537,7 @@ elif page == "Retention Intelligence":
                     pd.to_numeric(results["MonthlyCharges"], errors="coerce").fillna(0).to_numpy(),
                     gross_margin,
                     success_rate,
-                    intervention_cost
+                    intervention_cost,
                 )
 
                 results["Churn Probability"] = probabilities
@@ -491,7 +548,7 @@ elif page == "Retention Intelligence":
                 results["Recommended Action"] = np.where(
                     results["Expected Net Benefit"] > 0,
                     "Consider Retention Intervention",
-                    "No Intervention Under Current Assumptions"
+                    "No Intervention Under Current Assumptions",
                 )
 
                 results = results.sort_values("Expected Net Benefit", ascending=False)
@@ -513,9 +570,13 @@ elif page == "Retention Intelligence":
         st.subheader("Highest Priority Customers")
 
         display_columns = [
-            "customerID", "Churn Probability", "Risk Level",
-            "12-Month Revenue at Risk", "Expected Retained Gross Value",
-            "Expected Net Benefit", "Recommended Action"
+            "customerID",
+            "Churn Probability",
+            "Risk Level",
+            "12-Month Revenue at Risk",
+            "Expected Retained Gross Value",
+            "Expected Net Benefit",
+            "Recommended Action",
         ]
         available_columns = [c for c in display_columns if c in results.columns]
         st.dataframe(results[available_columns].head(50), use_container_width=True, hide_index=True)
@@ -531,7 +592,7 @@ elif page == "Retention Intelligence":
             "Download Full Retention Analysis",
             data=csv_data,
             file_name="retention_analysis.csv",
-            mime="text/csv"
+            mime="text/csv",
         )
 
 
