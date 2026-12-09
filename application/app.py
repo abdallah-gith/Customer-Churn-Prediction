@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -7,10 +8,12 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-# Ensure local modules (especially churn_features for unpickling) can be imported
+# Ensure local and root modules (churn_features, analyst, retention) can be imported
 BASE_DIR = Path(__file__).resolve().parent
-if str(BASE_DIR) not in sys.path:
-    sys.path.insert(0, str(BASE_DIR))
+ROOT_DIR = BASE_DIR.parent
+for _p in (str(BASE_DIR), str(ROOT_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import churn_features  # noqa: F401
 
@@ -245,6 +248,7 @@ page = st.sidebar.radio(
         "SHAP Explainability",
         "Retention Intelligence",
         "Customer Insights",
+        "AI Analyst Chat",
     ],
 )
 
@@ -632,7 +636,99 @@ elif page == "Customer Insights":
 
 
 # =========================================================
-# 10. FOOTER
+# 10. AI ANALYST CHAT (analyst.py + retention.py)
+# =========================================================
+
+elif page == "AI Analyst Chat":
+    st.title("AI Churn Analyst Chat")
+    st.write(
+        "Ask natural-language questions about customer churn risk, drivers, segment summaries, "
+        "priority call lists, and approved retention strategies."
+    )
+
+    env_key = os.environ.get("GEMINI_API_KEY", "")
+    if not env_key:
+        try:
+            env_key = st.secrets.get("GEMINI_API_KEY", "")
+        except Exception:
+            env_key = ""
+
+    with st.expander("Gemini API Configuration", expanded=not bool(env_key)):
+        user_key = st.text_input(
+            "GEMINI_API_KEY",
+            value="",
+            type="password",
+            placeholder="Paste your Gemini API key (or set GEMINI_API_KEY in environment)",
+        )
+        active_key = user_key.strip() or env_key
+        if active_key:
+            st.success("Gemini API key is configured.")
+        else:
+            st.warning("Set GEMINI_API_KEY in your environment or paste it above to use AI Analyst Chat.")
+
+    if "analyst_messages" not in st.session_state:
+        st.session_state["analyst_messages"] = []
+
+    sample_prompts = [
+        "Why is customer 7590-VHVEG at risk, and what would you suggest to retain them?",
+        "Which 5 customers should we call first, and what do they have in common?",
+        "Give me a segment summary grouped by Contract.",
+    ]
+
+    top_cols = st.columns([1, 1, 1, 0.7])
+    queued_prompt = None
+    for idx, sample in enumerate(sample_prompts):
+        if top_cols[idx].button(sample, use_container_width=True, key=f"sample_prompt_{idx}"):
+            queued_prompt = sample
+    if top_cols[3].button("Clear Chat", use_container_width=True):
+        st.session_state["analyst_messages"] = []
+        st.rerun()
+
+    for msg in st.session_state["analyst_messages"]:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    chat_prompt = st.chat_input("Ask about a customer ID (e.g. 7590-VHVEG), top-risk customers, or segments...")
+    prompt = queued_prompt or chat_prompt
+
+    if prompt:
+        st.session_state["analyst_messages"].append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+
+        with st.chat_message("assistant"):
+            if not active_key:
+                reply = "Please provide a valid `GEMINI_API_KEY` above to run the AI Churn Analyst."
+                st.warning(reply)
+                st.session_state["analyst_messages"].append({"role": "assistant", "content": reply})
+            else:
+                with st.spinner("Analyzing customer data and retention rules..."):
+                    try:
+                        import analyst
+
+                        root_pipe = ROOT_DIR / "models" / "churn_pipeline.pkl"
+                        analyst.PIPELINE_PATH = str(root_pipe if root_pipe.exists() else BASE_DIR / loaded_model_name)
+                        analyst.DATA_PATH = str(DATA_PATH)
+
+                        if os.environ.get("GEMINI_API_KEY") != active_key:
+                            os.environ["GEMINI_API_KEY"] = active_key
+                            analyst._client_cache.clear()
+
+                        reply = analyst.ask(prompt)
+                        st.markdown(reply)
+                        st.session_state["analyst_messages"].append({"role": "assistant", "content": reply})
+                    except ImportError as error:
+                        reply = f"Missing dependency for AI Analyst Chat: `{error}`. Install `google-genai`."
+                        st.error(reply)
+                        st.session_state["analyst_messages"].append({"role": "assistant", "content": reply})
+                    except Exception as error:
+                        reply = f"AI Analyst request failed: {error}"
+                        st.error(reply)
+                        st.session_state["analyst_messages"].append({"role": "assistant", "content": reply})
+
+
+# =========================================================
+# 11. FOOTER
 # =========================================================
 
 st.sidebar.divider()
