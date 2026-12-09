@@ -1,0 +1,8 @@
+{
+    "retention_horizon_months": 12,
+    "intervention_success_rate": 0.3,
+    "gross_margin": 0.4,
+    "intervention_cost": 25.0,
+    "customer_value_proxy": "MonthlyCharges * retention_horizon_months",
+    "decision_rule": "Contact when churn_probability * success_rate * value_at_risk * gross_margin - intervention_cost > 0"
+}
