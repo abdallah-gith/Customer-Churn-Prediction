@@ -3,7 +3,7 @@
 End-to-end binary classification on the Telco Customer Churn dataset (7,043 customers, 20 features). The model produces calibrated churn probabilities so the retention team can target interventions using expected net economic value rather than risk alone.
 
 ## Live Demo
-🔗 **[Open the Streamlit App](https://customer-churn-prediction-app-ewsbmnjp64ihcztr45rpfh.streamlit.app/)**
+🔗 **[Open the Streamlit App](https://x58kpqpcceaqybvtwlxr44.streamlit.app/)**
 
 ![Workflow](docs/workflow.png)
 
